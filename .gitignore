@@ -1,0 +1,13 @@
+__pycache__/
+*.egg-info/
+.venv/
+data/raw/
+data/manifests/
+runs/
+logs/
+wandb/
+*.onnx
+*.pt
+.vts_token.txt
+data/fake/
+data/fake_manifests/
