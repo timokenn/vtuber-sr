@@ -1,13 +1,13 @@
 """Create tiny synthetic corpora with the real file-naming conventions (for smoke-testing only).
 
 Usage:  python scripts/make_fake_corpora.py data/fake
-Then:   --set data.corpora.ravdess=data/fake/RAVDESS ... (see README "Smoke test")
+Then:   --set data.corpora.ravdess=data/fake/RAVDESS --set data.corpora.cremad=data/fake/CREMA-D
+        --set data.corpora.tess=data/fake/TESS
 """
 import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import soundfile as sf
 
 root = Path(sys.argv[1] if len(sys.argv) > 1 else "data/fake")
@@ -39,21 +39,12 @@ for spk in range(1001, 1011):
 for spk in ("OAF", "YAF"):
     for i, e in enumerate(["neutral", "happy", "sad", "angry", "fear", "disgust", "ps"]):
         w(root / f"TESS/{spk}_{e}/{spk}_back_{e}.wav", tone(150 + 60 * (i + 1)))
-# VocalSound: f0003_0_cough.wav
-for spk in range(10):
-    for i, l in enumerate(["laughter", "sigh", "cough", "throatclearing", "sneeze", "sniff"]):
-        w(root / f"VocalSound/audio_16k/f{spk:04d}_0_{l}.wav", tone(900 + 150 * i, 1.0))
-# ESC-50: meta/esc50.csv + audio/
-rows = []
-for fold in range(1, 6):
-    for i, cat in enumerate(["laughing", "clapping", "dog", "rain"]):
-        fn = f"{fold}-{100 + i}-A-{i}.wav"
-        w(root / f"ESC-50/audio/{fn}", tone(2000 + 200 * i, 1.0))
-        rows.append({"filename": fn, "fold": fold, "target": i, "category": cat, "esc10": False,
-                     "src_file": 100 * fold + i, "take": "A"})
-(root / "ESC-50/meta").mkdir(parents=True, exist_ok=True)
-pd.DataFrame(rows).to_csv(root / "ESC-50/meta/esc50.csv", index=False)
-# A 20 s "stream" mixing speech-like tones, silence and bursts, for the realtime replay test
+# ESD: <speaker>/<Emotion>/<speaker>_<utterance>.wav, English speakers are 0011-0020
+for spk in range(11, 16):
+    for i, emo in enumerate(["Angry", "Happy", "Neutral", "Sad", "Surprise"]):
+        for utt in range(1, 4):
+            w(root / f"ESD/{spk:04d}/{emo}/{spk:04d}_{utt:06d}.wav", tone(150 + 60 * (i + 1)))
+# A 20 s "stream" mixing speech-like tones and silence, for the realtime replay test
 stream = np.concatenate([tone(300, 3), np.zeros(SR), tone(1000, 1), np.zeros(SR), tone(500, 4),
                          np.zeros(2 * SR), tone(2000, 1), np.zeros(SR), tone(350, 5), np.zeros(SR)])
 w(root / "stream.wav", stream)

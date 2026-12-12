@@ -14,9 +14,6 @@ class AvatarBackend:
     async def set_emotion(self, label: str, confidence: float) -> float:
         raise NotImplementedError
 
-    async def trigger_nonverbal(self, label: str, confidence: float) -> float:
-        raise NotImplementedError
-
     async def keepalive(self) -> None:
         """Called ~every 0.5 s (VTube Studio drops injected parameters after 1 s without data)."""
 
@@ -29,10 +26,6 @@ class MockAvatar(AvatarBackend):
 
     async def set_emotion(self, label: str, confidence: float) -> float:
         log.info("[avatar] emotion -> %-9s (%.2f)", label, confidence)
-        return time.perf_counter()
-
-    async def trigger_nonverbal(self, label: str, confidence: float) -> float:
-        log.info("[avatar] nonverbal -> %-9s (%.2f)", label, confidence)
         return time.perf_counter()
 
 

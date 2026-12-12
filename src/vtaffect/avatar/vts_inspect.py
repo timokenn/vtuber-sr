@@ -1,4 +1,4 @@
-"""Print hotkeys and expressions of the model loaded in VTube Studio, to fill configs/default.yaml.
+"""Print the expressions of the model loaded in VTube Studio, to fill configs/default.yaml.
 
 Usage:
     python -m vtaffect.avatar.vts_inspect

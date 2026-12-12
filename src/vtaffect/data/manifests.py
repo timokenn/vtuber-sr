@@ -1,4 +1,4 @@
-"""Scan raw corpora and write unified CSV manifests with speaker-independent splits.
+"""Scan the raw corpora and write a unified emotion manifest CSV with speaker-independent splits.
 
 Output columns: path, label, corpus, speaker, split, offset, duration
 ``offset``/``duration`` are seconds (duration may be empty when unknown).
@@ -78,101 +78,24 @@ def scan_tess(root: Path, allowed: list[str]) -> list[dict]:
     return rows
 
 
-_IEMOCAP_LINE = re.compile(r"^\[(\d+\.\d+)\s*-\s*(\d+\.\d+)\]\s+(\S+)\s+(\S+)\s+")
+def scan_esd(root: Path, allowed: list[str], english_only: bool = True) -> list[dict]:
+    """ESD layout: <speaker 0001-0020>/<Emotion>/<speaker>_<utterance>.wav.
 
-
-def scan_iemocap(root: Path, allowed: list[str]) -> list[dict]:
-    rows = []
-    for txt in sorted(root.glob("Session*/dialog/EmoEvaluation/*.txt")):
-        session = txt.parents[2].name                     # Session1
-        for line in txt.read_text(encoding="utf-8", errors="ignore").splitlines():
-            m = _IEMOCAP_LINE.match(line)
-            if not m:
-                continue
-            utt, raw = m.group(3), m.group(4)
-            label = L.map_label(L.IEMOCAP_EMOTION, raw, allowed)
-            if not label:
-                continue
-            dialog = utt.rsplit("_", 1)[0]
-            wav = root / session / "sentences" / "wav" / dialog / f"{utt}.wav"
-            if not wav.exists():
-                continue
-            speaker = f"iemocap_{utt[:5]}{utt.rsplit('_', 1)[1][0]}"   # e.g. Ses01M
-            rows.append(_row(wav, label, "iemocap", speaker, split=_iemocap_split(session)))
-    return rows
-
-
-def _iemocap_split(session: str) -> str:
-    # Session-based split (speaker independent): 1-3 train, 4 val, 5 test.
-    # For leave-one-session-out CV, rewrite this column per fold.
-    return {"Session4": "val", "Session5": "test"}.get(session, "train")
-
-
-# ------------------------------------------------------------------ nonverbal corpora
-def scan_vocalsound(root: Path, allowed: list[str]) -> list[dict]:
+    The emotion and the speaker id are read from any path component or filename token,
+    so the extra ``train``/``test`` folders and the flat transcript folders both work.
+    """
     rows = []
     for p in _audio_files(root):
-        parts = p.stem.split("_")
-        if len(parts) < 2:
-            continue
-        label = L.map_label(L.VOCALSOUND, parts[-1], allowed, fallback="other")
-        if label:
-            rows.append(_row(p, label, "vocalsound", f"vocalsound_{parts[0]}"))
-    return rows
-
-
-def scan_nonspeech7k(root: Path, allowed: list[str]) -> list[dict]:
-    """Reads the metadata CSVs if present, otherwise infers label from folder/filename."""
-    by_name: dict[str, str] = {}
-    for csv_path in root.rglob("*.csv"):
-        try:
-            df = pd.read_csv(csv_path)
-        except Exception:  # noqa: BLE001
-            continue
-        fcol = next((c for c in df.columns if "file" in c.lower() or "name" in c.lower()), None)
-        ccol = next((c for c in df.columns if "class" in c.lower() or "label" in c.lower()), None)
-        if fcol and ccol and fcol != ccol:
-            for f, c in zip(df[fcol].astype(str), df[ccol].astype(str)):
-                by_name[Path(f).name] = c.strip().lower()
-    rows = []
-    for p in _audio_files(root):
-        raw = by_name.get(p.name)
-        if raw is None:
-            tokens = [p.parent.name.lower()] + re.split(r"[_\-\s\d]+", p.stem.lower())
-            raw = next((t for t in tokens if t in L.NONSPEECH7K), None)
+        tokens = [t for part in p.relative_to(root).parts for t in re.split(r"[_\-\s.]+", part.lower())]
+        raw = next((t for t in tokens if t in L.ESD_EMOTION), None)
         if raw is None:
             continue
-        label = L.map_label(L.NONSPEECH7K, raw, allowed, fallback="other")
-        split = "test" if "test" in {q.lower() for q in p.parts} else None
-        if label:
-            # No speaker IDs are published; use the file as the group.
-            rows.append(_row(p, label, "nonspeech7k", f"ns7k_{p.stem}", split=split))
-    return rows
-
-
-def scan_esc50(root: Path, allowed: list[str]) -> list[dict]:
-    meta = root / "meta" / "esc50.csv"
-    if not meta.exists():
-        log.warning("ESC-50 meta not found at %s", meta)
-        return []
-    df = pd.read_csv(meta)
-    rows = []
-    for r in df.itertuples():
-        label = L.map_label(L.ESC50, r.category, allowed, fallback="other")
-        if not label:
+        speaker = next((t for t in tokens if re.fullmatch(r"\d{4}", t)), p.stem)
+        if english_only and speaker.isdigit() and not 11 <= int(speaker) <= 20:
             continue
-        split = {4: "val", 5: "test"}.get(int(r.fold), "train")
-        rows.append(_row(root / "audio" / r.filename, label, "esc50", f"esc50_{r.src_file}", split=split))
-    return rows
-
-
-def scan_audioset(root: Path, allowed: list[str]) -> list[dict]:
-    """Folder-per-class layout: <root>/<class>/<clip>.wav (clip names = YouTube IDs)."""
-    rows = []
-    for p in _audio_files(root):
-        label = L.map_label(L.AUDIOSET_FOLDERS, p.parent.name, allowed, fallback="other")
+        label = L.map_label(L.ESD_EMOTION, raw, allowed)
         if label:
-            rows.append(_row(p, label, "audioset", f"audioset_{p.stem.split('_')[0]}"))
+            rows.append(_row(p, label, "esd", f"esd_{speaker}"))
     return rows
 
 
@@ -228,7 +151,7 @@ def write_manifest(rows: list[dict], path: Path) -> None:
 def build_manifests(cfg) -> dict[str, Path]:
     dc = cfg.data
     corpora = dc.corpora
-    emo_labels, nv_labels = list(cfg.labels.emotion), list(cfg.labels.nonverbal)
+    allowed = list(cfg.labels.emotion)
 
     def _maybe(name, fn, *args):
         root = corpora.get(name)
@@ -242,39 +165,22 @@ def build_manifests(cfg) -> dict[str, Path]:
         log.info("[%s] %d clips", name, len(rows))
         return rows
 
-    emo = (_maybe("ravdess", scan_ravdess, emo_labels, dc.get("ravdess_include_song", False))
-           + _maybe("cremad", scan_cremad, emo_labels)
-           + _maybe("tess", scan_tess, emo_labels)
-           + _maybe("iemocap", scan_iemocap, emo_labels))
+    emo = (_maybe("ravdess", scan_ravdess, allowed, dc.get("ravdess_include_song", False))
+           + _maybe("cremad", scan_cremad, allowed)
+           + _maybe("tess", scan_tess, allowed)
+           + _maybe("esd", scan_esd, allowed, dc.get("esd_english_only", True)))
     # TESS has only 2 speakers: keep it in train so test scores stay speaker independent.
     assign_group_splits(emo, dc.val_ratio, dc.test_ratio, cfg.seed, train_only_corpora=("tess",))
 
-    nv = (_maybe("vocalsound", scan_vocalsound, nv_labels)
-          + _maybe("nonspeech7k", scan_nonspeech7k, nv_labels)
-          + _maybe("esc50", scan_esc50, nv_labels)
-          + _maybe("audioset", scan_audioset, nv_labels))
-    assign_group_splits(nv, dc.val_ratio, dc.test_ratio, cfg.seed)
-
-    # Add normal speech as a negative "speech" class for the nonverbal detector,
-    # reusing the emotion split assignment so no speaker leaks across splits.
-    if "speech" in nv_labels and emo:
-        k = min(int(dc.get("nonverbal_speech_samples", 3000)), len(emo))
-        sample = random.Random(cfg.seed).sample(emo, k)
-        nv += [{**r, "label": "speech"} for r in sample]
-
-    out_dir = Path(dc.manifests_dir)
-    paths = {}
-    for task, rows in (("emotion", emo), ("nonverbal", nv)):
-        if not rows:
-            log.warning("No %s clips found; check data.corpora paths", task)
-            continue
-        _fill_durations(rows)
-        paths[task] = out_dir / f"{task}.csv"
-        write_manifest(rows, paths[task])
-        df = pd.DataFrame(rows)
-        log.info("%s manifest -> %s\n%s", task, paths[task],
-                 pd.crosstab(df["label"], df["split"]).to_string())
-    return paths
+    if not emo:
+        log.warning("No emotion clips found; check data.corpora paths")
+        return {}
+    _fill_durations(emo)
+    path = Path(dc.manifests_dir) / "emotion.csv"
+    write_manifest(emo, path)
+    df = pd.DataFrame(emo)
+    log.info("emotion manifest -> %s\n%s", path, pd.crosstab(df["label"], df["split"]).to_string())
+    return {"emotion": path}
 
 
 def main() -> None:

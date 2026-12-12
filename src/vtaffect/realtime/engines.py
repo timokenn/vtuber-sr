@@ -7,8 +7,6 @@ from pathlib import Path
 
 import numpy as np
 
-from vtaffect.labels import AUDIOSET_ONTOLOGY
-
 log = logging.getLogger(__name__)
 
 
@@ -60,42 +58,11 @@ class TorchEngine(Engine):
         return dict(zip(self.labels, p.tolist()))
 
 
-class ASTEngine(Engine):
-    """Zero-shot nonverbal detection with the AudioSet-finetuned Audio Spectrogram Transformer.
-
-    AudioSet is multi-label (sigmoid). Ontology classes are max-pooled into unified labels.
-    """
-
-    def __init__(self, model: str = "MIT/ast-finetuned-audioset-10-10-0.4593", max_length: int = 128, **_):
-        import torch
-        from transformers import ASTFeatureExtractor, ASTForAudioClassification
-        self.torch = torch
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        # max_length=128 frames (~1.28 s) instead of 1024 makes inference ~6x cheaper for short windows.
-        self.fe = ASTFeatureExtractor.from_pretrained(model, max_length=max_length)
-        self.model = ASTForAudioClassification.from_pretrained(model).to(self.device).eval()
-        id2label = self.model.config.id2label
-        self.groups: dict[str, list[int]] = {}
-        for i, name in id2label.items():
-            if name in AUDIOSET_ONTOLOGY:
-                self.groups.setdefault(AUDIOSET_ONTOLOGY[name], []).append(int(i))
-        self.labels = sorted(self.groups) + ["other"]
-
-    def predict(self, wav: np.ndarray) -> dict[str, float]:
-        feats = self.fe(wav, sampling_rate=16000, return_tensors="pt")
-        with self.torch.no_grad():
-            logits = self.model(**{k: v.to(self.device) for k, v in feats.items()}).logits[0]
-        p = self.torch.sigmoid(logits).cpu().numpy()
-        out = {lab: float(p[idx].max()) for lab, idx in self.groups.items()}
-        out["other"] = float(max(0.0, 1.0 - max(out.values())))
-        return out
-
-
 class Emotion2VecEngine(Engine):
-    """emotion2vec+ via FunASR (pip install funasr modelscope). Zero-shot, 9 classes."""
+    """emotion2vec+ via FunASR (pip install funasr modelscope). Zero-shot, mapped to the 5 classes."""
 
-    MAP = {"angry": "angry", "disgusted": "disgust", "fearful": "fear", "happy": "happy",
-           "neutral": "neutral", "sad": "sad", "surprised": "surprise", "other": "other", "<unk>": "other"}
+    MAP = {"angry": "angry", "happy": "happy", "neutral": "neutral",
+           "sad": "sad", "surprised": "surprise", "other": "other", "<unk>": "other"}
 
     def __init__(self, model: str = "iic/emotion2vec_plus_base", **_):
         from funasr import AutoModel
@@ -131,8 +98,6 @@ def build_engine(spec: dict, default_labels: list[str]) -> Engine:
         return OnnxEngine(**spec)
     if kind == "torch":
         return TorchEngine(**spec)
-    if kind == "ast":
-        return ASTEngine(**spec)
     if kind == "emotion2vec":
         return Emotion2VecEngine(**spec)
     if kind == "dummy":

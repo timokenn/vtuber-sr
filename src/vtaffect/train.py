@@ -1,8 +1,8 @@
-"""Fine-tune an SSL backbone for emotion or nonverbal classification.
+"""Fine-tune an SSL backbone for 5-class emotion classification.
 
 Usage:
     python -m vtaffect.train --set train.task=emotion
-    python -m vtaffect.train --set train.task=nonverbal --set train.max_seconds=2.0 \
+    python -m vtaffect.train --set train.task=emotion \
         --set train.backbone=facebook/hubert-base-ls960
 """
 from __future__ import annotations
