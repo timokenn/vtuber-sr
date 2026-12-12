@@ -1,4 +1,4 @@
-"""Real-time pipeline: audio chunks -> VAD -> (emotion | nonverbal) inference -> smoothing -> avatar.
+"""Real-time pipeline: audio chunks -> VAD -> emotion inference -> smoothing -> avatar.
 
 Threading model
   * audio source thread: blocks on the mic/file and forwards chunks to the asyncio loop
@@ -12,15 +12,13 @@ import asyncio
 import logging
 import threading
 import time
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 
-from vtaffect.audio import rms_dbfs
 from vtaffect.latency import LatencyLogger
-from vtaffect.realtime.smoothing import EmotionSmoother, NonverbalTrigger
+from vtaffect.realtime.smoothing import EmotionSmoother
 from vtaffect.realtime.vad import SpeechSegmenter
 
 log = logging.getLogger(__name__)
@@ -31,10 +29,7 @@ class Stats:
     chunks: int = 0
     emotion_runs: int = 0
     emotion_skipped: int = 0
-    nonverbal_runs: int = 0
-    nonverbal_skipped: int = 0
     emotion_changes: int = 0
-    nonverbal_triggers: int = 0
 
 
 class _Worker:
@@ -45,7 +40,7 @@ class _Worker:
 
 
 class RealtimePipeline:
-    def __init__(self, rt_cfg, emotion_engine, nonverbal_engine, vad, avatar, sr: int = 16000):
+    def __init__(self, rt_cfg, emotion_engine, vad, avatar, sr: int = 16000):
         self.cfg, self.sr, self.avatar, self.vad = rt_cfg, sr, avatar, vad
         self.chunk = int(rt_cfg.chunk_samples)
         self.chunk_ms = self.chunk / sr * 1000
@@ -57,12 +52,7 @@ class RealtimePipeline:
             sm = rt_cfg.smoothing
             self.smoother = EmotionSmoother(list(emotion_engine.labels), sm.ema_alpha, sm.min_confidence,
                                             sm.switch_margin, sm.min_hold_s, sm.idle_to_neutral_s)
-        if nonverbal_engine is not None:
-            self.workers["nonverbal"] = _Worker("nonverbal", nonverbal_engine)
-            self.trigger = NonverbalTrigger(rt_cfg.nonverbal_threshold, rt_cfg.nonverbal_cooldown_s)
-        self.ring = deque(maxlen=max(1, int(rt_cfg.nonverbal_window_s * sr / self.chunk)))
         self.emo_hop = max(1, int(rt_cfg.emotion_hop_s * sr / self.chunk))
-        self.nv_hop = max(1, int(rt_cfg.nonverbal_hop_s * sr / self.chunk))
         self.emo_window = int(rt_cfg.emotion_window_s * sr)
         self.lat = LatencyLogger(rt_cfg.get("latency_log"))
         self.avatar_lock = asyncio.Lock()
@@ -98,11 +88,8 @@ class RealtimePipeline:
         t_infer_end = time.perf_counter()
         setattr(self.stats, f"{kind}_runs", getattr(self.stats, f"{kind}_runs") + 1)
         now = time.perf_counter()
-        if kind == "emotion":
-            new = self.smoother.update(probs, now)
-            decision = (new, self.smoother.confidence) if new else None
-        else:
-            decision = self.trigger.update(probs, now)
+        new = self.smoother.update(probs, now)
+        decision = (new, self.smoother.confidence) if new else None
         if self.on_event:
             self.on_event({"kind": kind, "probs": probs, "decision": decision, "infer_ms": (t_infer_end - t_dispatch) * 1000})
         if not decision:
@@ -110,12 +97,8 @@ class RealtimePipeline:
         label, conf = decision
         t_decision = time.perf_counter()
         async with self.avatar_lock:
-            if kind == "emotion":
-                t_ack = await self.avatar.set_emotion(label, conf)
-                self.stats.emotion_changes += 1
-            else:
-                t_ack = await self.avatar.trigger_nonverbal(label, conf)
-                self.stats.nonverbal_triggers += 1
+            t_ack = await self.avatar.set_emotion(label, conf)
+            self.stats.emotion_changes += 1
         row = self.lat.log(kind, label, conf, len(wav) / self.sr, t_capture, t_dispatch, t_infer_end, t_decision, t_ack)
         log.info("%-9s %-9s p=%.2f  e2e=%6.1f ms (queue %.1f, infer %.1f, avatar %.1f)", kind, label, conf,
                  row["e2e_ms"], row["queue_ms"], row["infer_ms"], row["avatar_ms"])
@@ -123,7 +106,6 @@ class RealtimePipeline:
     # ------------------------------------------------------------ per chunk
     def process_chunk(self, samples: np.ndarray, t_capture: float) -> None:
         self.stats.chunks += 1
-        self.ring.append(samples)
         prob = self.vad(samples)
         event = self.seg(samples, prob)
 
@@ -138,12 +120,6 @@ class RealtimePipeline:
                         self._dispatch("emotion", buf, t_capture)
             if event and event.kind == "end" and len(event.audio) >= self.sr * 0.5:
                 self._dispatch("emotion", event.audio[-int(self.cfg.max_segment_s * self.sr):], t_capture, final=True)
-
-        if "nonverbal" in self.workers and self.stats.chunks % self.nv_hop == 0 \
-                and len(self.ring) == self.ring.maxlen:
-            window = np.concatenate(self.ring)
-            if rms_dbfs(window) > self.cfg.energy_gate_dbfs:
-                self._dispatch("nonverbal", window, t_capture)
 
     # ------------------------------------------------------------ main loop
     async def _keepalive(self, stop: asyncio.Event) -> None:

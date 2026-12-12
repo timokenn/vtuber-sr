@@ -49,27 +49,3 @@ class EmotionSmoother:
     @property
     def confidence(self) -> float:
         return self._ema.get(self.current, 0.0)
-
-
-@dataclass
-class NonverbalTrigger:
-    """Fires a one-shot event when a nonverbal class is confidently detected (with cooldown)."""
-
-    threshold: float = 0.6
-    cooldown_s: float = 1.5
-    ignore: tuple[str, ...] = ("speech", "other")
-    _last: dict = field(default_factory=dict)
-
-    def update(self, probs: dict[str, float], now: float) -> tuple[str, float] | None:
-        cands = {k: v for k, v in probs.items() if k not in self.ignore}
-        if not cands:
-            return None
-        label = max(cands, key=cands.get)
-        p = cands[label]
-        # Must also beat "speech": prevents firing on loud talking.
-        if p < self.threshold or p < probs.get("speech", 0.0):
-            return None
-        if now - self._last.get(label, -1e9) < self.cooldown_s:
-            return None
-        self._last[label] = now
-        return label, p

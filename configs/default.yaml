@@ -3,39 +3,35 @@ sample_rate: 16000
 seed: 42
 
 labels:
-  # Unified label sets. Corpus-specific labels are mapped in vtaffect/labels.py.
-  # Labels that cannot be mapped into this list are dropped (emotion) or become "other" (nonverbal).
-  emotion: [neutral, happy, sad, angry, fear, disgust, surprise]
-  nonverbal: [speech, laughter, sigh, cough, sneeze, cry, scream, breath, throat_clear, sniff, whistle, hum, clap, other]
+  # Unified label set. Corpus-specific labels are mapped in vtaffect/labels.py.
+  # Labels that cannot be mapped into this list are dropped.
+  # fear and disgust are outside this task.
+  emotion: [neutral, happy, sad, angry, surprise]
 
 data:
   manifests_dir: data/manifests
   # Set a path to null to skip that corpus.
   corpora:
     ravdess: data/raw/RAVDESS          # Audio_Speech_Actors_01-24/Actor_XX/*.wav
-    cremad: data/raw/CREMA-D           # AudioWAV/*.wav
-    tess: data/raw/TESS                # */*.wav
-    iemocap: data/raw/IEMOCAP_full_release   # Session1..5/...
-    vocalsound: data/raw/VocalSound    # audio_16k/*.wav
-    nonspeech7k: data/raw/Nonspeech7k  # train/, test/, metadata csv
-    esc50: data/raw/ESC-50             # meta/esc50.csv, audio/*.wav
-    audioset: data/raw/AudioSet_subset # <class_name>/*.wav (folder-per-class)
+    cremad: data/raw/CREMA-D           # AudioWAV/*.wav (no surprise class)
+    tess: data/raw/TESS                # <speaker>_<emotion>.wav, 2 speakers, train only
+    # ESD needs a signed research form. Set this path if you get access.
+    esd: null
   ravdess_include_song: false
-  # Speaker-independent split ratios (by speaker group) for corpora without official splits.
+  # ESD speakers 0011-0020 are native English, 0001-0010 are Mandarin.
+  esd_english_only: true
+  # Speaker-independent split ratios (by speaker group).
   val_ratio: 0.10
   test_ratio: 0.15
-  # Number of emotion-corpus utterances added as "speech" class to the nonverbal task,
-  # so the nonverbal detector learns NOT to fire on normal talking.
-  nonverbal_speech_samples: 3000
 
 train:
-  task: emotion                      # emotion | nonverbal
+  task: emotion
   backbone: microsoft/wavlm-base-plus  # or facebook/wav2vec2-base, facebook/hubert-base-ls960
   init_random_backbone: false        # only for smoke tests
   pooling: mean
   head_hidden: 256
   dropout: 0.2
-  max_seconds: 4.0                   # nonverbal: 2.0 is usually enough
+  max_seconds: 4.0
   min_seconds: 1.0
   batch_size: 16
   grad_accum: 1
@@ -65,27 +61,19 @@ realtime:
   min_speech_ms: 250
   min_silence_ms: 300
   speech_pad_ms: 100
-  # Emotion: classify the rolling speech buffer every emotion_hop_s while talking,
+  # Classify the rolling speech buffer every emotion_hop_s while talking,
   # and once more when the utterance ends.
   emotion_window_s: 2.0
   emotion_hop_s: 0.5
   max_segment_s: 8.0
-  # Nonverbal: sliding window regardless of VAD (laughs/claps are often not "speech").
-  nonverbal_window_s: 1.0
-  nonverbal_hop_s: 0.25
-  energy_gate_dbfs: -45
   smoothing:
     ema_alpha: 0.6
     min_confidence: 0.45
     switch_margin: 0.10
     min_hold_s: 0.8
     idle_to_neutral_s: 3.0
-  nonverbal_threshold: 0.6
-  nonverbal_cooldown_s: 1.5
   engines:
     emotion: {type: onnx, path: runs/emotion/model.onnx, labels_from: runs/emotion/labels.json}
-    # type: ast uses AudioSet-pretrained AST zero-shot (no training needed)
-    nonverbal: {type: ast, model: MIT/ast-finetuned-audioset-10-10-0.4593}
   latency_log: logs/latency.csv
 
 avatar:
@@ -101,21 +89,8 @@ avatar:
       happy: Happy.exp3.json
       sad: Sad.exp3.json
       angry: Angry.exp3.json
-      fear: Fear.exp3.json
-      disgust: Disgust.exp3.json
       surprise: Surprise.exp3.json
       neutral: null
-    # Hotkey names (or IDs) configured in VTube Studio, e.g. play an animation.
-    nonverbal_to_hotkey:
-      laughter: Laugh
-      cough: Cough
-      sneeze: Sneeze
-      sigh: Sigh
-      cry: Cry
-      scream: Shock
-      clap: Clap
-      whistle: Whistle
-      hum: Hum
     # Optional custom tracking parameters injected with the emotion confidence (0..1),
     # usable inside Live2D Cubism as extra parameters. Leave empty to disable.
     emotion_parameters: {}
@@ -127,11 +102,4 @@ avatar:
       sad: Sorrow
       angry: Angry
       surprise: Surprised
-      fear: Surprised
-      disgust: Angry
       neutral: Neutral
-    nonverbal_to_blendshape:
-      laughter: Fun
-      scream: Surprised
-      cry: Sorrow
-    nonverbal_pulse_s: 1.2

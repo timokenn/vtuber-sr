@@ -1,7 +1,6 @@
 """VTube Studio backend over the public WebSocket API, using pyvts.
 
 Emotions  -> ExpressionActivationRequest (Live2D .exp3.json expressions, one active at a time)
-Nonverbal -> HotkeyTriggerRequest (e.g. hotkeys that play a laugh/cough animation)
 Optional  -> InjectParameterDataRequest into custom parameters (e.g. "AffectHappy" = confidence)
 
 First run: VTube Studio shows a popup asking to allow the plugin. The token is cached in token_path.
@@ -26,9 +25,7 @@ class VTubeStudioAvatar:
                           "host": cfg.host, "port": cfg.port},
         )
         self.emotion_to_expression = dict(cfg.emotion_to_expression or {})
-        self.nonverbal_to_hotkey = dict(cfg.nonverbal_to_hotkey or {})
         self.emotion_parameters = dict(cfg.get("emotion_parameters") or {})  # emotion -> custom param name
-        self.hotkey_ids: dict[str, str] = {}
         self.active_expression: str | None = None
         self.param_values: dict[str, float] = {}
 
@@ -58,18 +55,15 @@ class VTubeStudioAvatar:
                 "parameterName": param, "explanation": f"VTuberAffect {emotion} confidence",
                 "min": 0, "max": 1, "defaultValue": 0})
             self.param_values[param] = 0.0
-        log.info("connected to VTube Studio; hotkeys=%s", sorted(self.hotkey_ids))
+        log.info("connected to VTube Studio")
 
     async def refresh_model_info(self) -> dict:
-        resp = await self._req("HotkeysInCurrentModelRequest")
-        for hk in resp.get("data", {}).get("availableHotkeys", []):
-            self.hotkey_ids[hk["name"]] = hk["hotkeyID"]
         expr = await self._req("ExpressionStateRequest", {"details": False})
         files = [e["file"] for e in expr.get("data", {}).get("expressions", [])]
         missing = [f for f in self.emotion_to_expression.values() if f and f not in files]
         if missing:
             log.warning("expressions not found in current model: %s (available: %s)", missing, files)
-        return {"hotkeys": self.hotkey_ids, "expressions": files}
+        return {"expressions": files}
 
     async def set_emotion(self, label: str, confidence: float) -> float:
         target = self.emotion_to_expression.get(label)
@@ -82,13 +76,6 @@ class VTubeStudioAvatar:
         if self.emotion_parameters:
             self.param_values = {p: (confidence if e == label else 0.0) for e, p in self.emotion_parameters.items()}
             await self._inject()
-        return time.perf_counter()
-
-    async def trigger_nonverbal(self, label: str, confidence: float) -> float:  # noqa: ARG002
-        name = self.nonverbal_to_hotkey.get(label)
-        if name:
-            hotkey_id = self.hotkey_ids.get(name, name)  # allow raw IDs in config
-            await self._req("HotkeyTriggerRequest", {"hotkeyID": hotkey_id})
         return time.perf_counter()
 
     async def _inject(self) -> None:

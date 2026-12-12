@@ -31,7 +31,6 @@ def main() -> None:
     ap.add_argument("--fast", action="store_true", help="with --file: do not wait in real time")
     ap.add_argument("--seconds", type=float, default=None, help="stop after N seconds")
     ap.add_argument("--no-emotion", action="store_true")
-    ap.add_argument("--no-nonverbal", action="store_true")
     args = ap.parse_args()
     if args.list_devices:
         print(list_devices())
@@ -40,13 +39,12 @@ def main() -> None:
     cfg = load_config(args.config, args.overrides)
     rt, sr = cfg.realtime, cfg.sample_rate
     emo = None if args.no_emotion else build_engine(rt.engines.emotion, list(cfg.labels.emotion))
-    nv = None if args.no_nonverbal else build_engine(rt.engines.nonverbal, list(cfg.labels.nonverbal))
     vad = build_vad(rt.vad, sr)
     avatar = build_avatar(cfg.avatar)
     device = int(args.device) if args.device and args.device.isdigit() else args.device
     source = (FileSource(args.file, sr, rt.chunk_samples, realtime=not args.fast) if args.file
               else MicrophoneSource(sr, rt.chunk_samples, device=device))
-    pipe = RealtimePipeline(rt, emo, nv, vad, avatar, sr)
+    pipe = RealtimePipeline(rt, emo, vad, avatar, sr)
     try:
         asyncio.run(pipe.run(source, max_seconds=args.seconds))
     except KeyboardInterrupt:
