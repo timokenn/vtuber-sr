@@ -18,6 +18,148 @@ Fine-tuning needs a GPU. Google Colab (T4) or Kaggle (T4/P100) is enough. Traini
 
 ---
 
+## Colab quickstart
+
+Copy-paste these cells in order. Each cell is complete. The sections below explain each step.
+
+Every cell below has one job. **Needs** says what must be true before you run it, and **Expect** says how to know it worked. Nothing is left as a placeholder; you can paste each cell as it is.
+
+**Cell 1 — check the GPU**
+
+- Needs: a Google account, and a browser. In the menu, set *Runtime → Change runtime type → T4 GPU* first.
+- Expect: `cuda: True` and a GPU name such as `Tesla T4`.
+
+```python
+!nvidia-smi
+import torch
+print('cuda:', torch.cuda.is_available())
+print('gpu:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none - change the runtime type and run this cell again')
+```
+
+**Cell 2 — get the code**
+
+- Needs: internet access to GitHub. The code is already pushed to `github.com/timokenn/vtuber-sr`.
+- Expect: `/content/vtuber-sr`. If you have no GitHub access, upload the project folder to Drive, mount Drive first, and use `%cd /content/drive/MyDrive/vtuber-sr` instead of `git clone`.
+
+```python
+!git clone https://github.com/timokenn/vtuber-sr.git
+%cd /content/vtuber-sr
+```
+
+**Cell 3 — install the dependencies**
+
+- Needs: Cell 2 done, so the folder with `pyproject.toml` is the current folder. Takes about 2 min.
+- Expect: the path of `vtaffect/__init__.py` inside `/content/`, then a torch version with a CUDA version that is not `None`. Do not reinstall `torch`; Colab ships it with CUDA.
+- If `import vtaffect` fails: run `%env PYTHONPATH=/content/vtuber-sr/src` and run the cell again.
+
+```python
+!pip install -q -e . transformers librosa soundfile scikit-learn pandas pyyaml matplotlib onnx onnxruntime onnxscript kaggle
+import torch, vtaffect
+print(vtaffect.__file__)
+print('torch', torch.__version__, 'cuda', torch.version.cuda)
+```
+
+**Cell 4 — keep the checkpoints on Drive**
+
+- Needs: nothing. A free Colab session disconnects, and then files on `/content` are gone.
+- Expect: an *Allow* popup for your Drive, then no error. You can skip this cell, but then a disconnect loses the model.
+
+```python
+from google.colab import drive
+drive.mount('/content/drive')
+!mkdir -p /content/drive/MyDrive/vtaffect_runs
+print('runs folder: /content/drive/MyDrive/vtaffect_runs')
+```
+
+**Cell 5 — give Colab your Kaggle key**
+
+- Needs: a Kaggle account. On kaggle.com go to *Settings → API → Create New Token*. Your browser downloads `kaggle.json`.
+- Expect: a file picker; choose `kaggle.json`. Then a short list of datasets. If the list prints, the key works. Without the key, all three downloads fail.
+
+```python
+from google.colab import files
+files.upload()  # choose kaggle.json in the picker
+!mkdir -p ~/.kaggle && cp kaggle.json ~/.kaggle/ && chmod 600 ~/.kaggle/kaggle.json && rm -f kaggle.json
+!kaggle datasets list -s ravdess | head -5
+```
+
+**Cell 6 — download the three corpora**
+
+- Needs: Cell 5 (the key) and Cell 2 (the `data/raw` parent folder). Takes 5-10 min and about 1.5 GB.
+- Expect: about `11600`. If a download fails, that corpus is skipped with a warning in Cell 7, and `surprise` gets weaker.
+
+```python
+!mkdir -p data/raw
+!kaggle datasets download -d uwrfkaggler/ravdess-emotional-speech-audio -p data/raw/RAVDESS --unzip
+!kaggle datasets download -d ejlok1/cremad -p data/raw/CREMA-D --unzip
+!kaggle datasets download -d ejlok1/toronto-emotional-speech-set-tess -p data/raw/TESS --unzip
+!find data/raw -name "*.wav" | wc -l
+!du -sh data/raw/*
+```
+
+**Cell 7 — build the manifest**
+
+- Needs: Cell 6, and a wav count near 11,600. Takes about 1 min.
+- Expect: a label × split table. All 5 classes need clips in `train`, `val` and `test`. If surprise is missing from `test`, the RAVDESS download is empty.
+
+```python
+!python -m vtaffect.data.manifests
+!head -5 data/manifests/emotion.csv
+```
+
+**Cell 8 — one-epoch test run**
+
+- Needs: Cell 7 (the manifest) and a GPU from Cell 1. Takes about 10 min.
+- Expect: `epoch 1` lines with a loss that goes down, then a `metrics_test.json` path. If this cell fails, do not start Cell 9.
+
+```python
+!python -m vtaffect.train --set train.task=emotion --set train.epochs=1 --set train.num_workers=2 --set train.output_dir=/content/drive/MyDrive/vtaffect_runs
+```
+
+**Cell 9 — fine-tune the emotion model**
+
+- Needs: Cell 8 passed, and Cell 4 if you want the checkpoints to survive a disconnect. Takes about 1-1.7 h on a T4.
+- Expect: 10 epochs, and a new folder `emotion_wavlm-base-plus_<date>` in the runs folder. Keep the tab open; free Colab stops long idle jobs.
+- Out of memory: add `--set train.batch_size=8 --set train.grad_accum=2` to the same line.
+
+```python
+!python -m vtaffect.train --set train.task=emotion --set train.backbone=microsoft/wavlm-base-plus --set train.num_workers=2 --set train.output_dir=/content/drive/MyDrive/vtaffect_runs
+```
+
+**Cell 10 — read the results**
+
+- Needs: Cell 9 done, so at least one `emotion_*` folder exists. No editing of paths needed; the cell picks the newest folder.
+- Expect: a JSON block with `accuracy`, `macro_f1`, `uar`, `per_class` and `per_corpus`. Look at `uar` on `surprise`, and at `per_corpus` for a large gap between corpora.
+
+```python
+import glob, json, os
+found = sorted(glob.glob('/content/drive/MyDrive/vtaffect_runs/emotion_*'), key=os.path.getmtime)
+found = [p for p in found if '_baseline_' not in p]
+RUN = found[-1]
+print('run:', RUN)
+print(json.dumps(json.load(open(f'{RUN}/metrics_test.json')), indent=2)[:5000])
+```
+
+**Cell 11 — export to ONNX and download it**
+
+- Needs: `RUN` from Cell 10 in the same session, and `onnxruntime` from Cell 3.
+- Expect: three lines with `max|torch-onnx|=` values near `1e-5`, a `model.int8.onnx` line, then a browser download of `model.zip`. A large error means the export is wrong; do not use that file.
+
+```python
+!python -m vtaffect.export_onnx --run "$RUN" --out /content/emotion_model/model.onnx --quantize
+!zip -q -r /content/model.zip /content/emotion_model
+from google.colab import files
+files.download('/content/model.zip')
+```
+
+Unzip `model.zip` into `runs/emotion/` on the PC that runs the avatar. The export also copies `labels.json` into the same folder.
+The config loads `runs/emotion/model.onnx`. `--quantize` writes a smaller `model.int8.onnx`. To use it, set
+`realtime.engines.emotion.path` to `runs/emotion/model.int8.onnx`, after you check its accuracy.
+
+Keep each `!` command on one line. In Colab, a line break after `\` does not join the command.
+
+---
+
 ## 1. Get the code onto the GPU machine
 
 Pick one:
@@ -30,12 +172,13 @@ Pick one:
 In Colab, select **Runtime → Change runtime type → T4 GPU** first.
 
 Colab and Kaggle already ship PyTorch with CUDA. Do not reinstall `torch` or `torchaudio`.
+The `-e .` install reads `pyproject.toml`. If pip says `package directory 'vtaffect' does not exist`, run
+`%env PYTHONPATH=/content/vtuber-sr/src` and use that instead.
 
 ```bash
-!git clone https://github.com/<you>/vtuber-affect.git
-%cd vtuber-affect
-!pip install -q -e . transformers librosa soundfile scikit-learn pandas pyyaml matplotlib \
-    onnx onnxruntime onnxscript wandb
+!git clone https://github.com/timokenn/vtuber-sr.git
+%cd vtuber-sr
+!pip install -q -e . transformers librosa soundfile scikit-learn pandas pyyaml matplotlib onnx onnxruntime onnxscript wandb
 ```
 
 Optional: mount Google Drive so checkpoints survive disconnects.
